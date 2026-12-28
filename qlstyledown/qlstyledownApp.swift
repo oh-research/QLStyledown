@@ -83,21 +83,5 @@ enum SetupManager {
                 }
             }
         }
-
-        // App Group Container에 기본 CSS 설정 (없는 경우)
-        if let containerURL = AppGroupConstants.containerURL {
-            if !fm.fileExists(atPath: containerURL.path) {
-                try? fm.createDirectory(at: containerURL, withIntermediateDirectories: true)
-            }
-
-            if let containerCSS = AppGroupConstants.containerCSSURL,
-               !fm.fileExists(atPath: containerCSS.path) {
-                // default.css를 기본으로 복사
-                let defaultCSS = themesDir.appendingPathComponent("default.css")
-                if fm.fileExists(atPath: defaultCSS.path) {
-                    try? fm.copyItem(at: defaultCSS, to: containerCSS)
-                }
-            }
-        }
     }
 }

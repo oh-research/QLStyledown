@@ -57,13 +57,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
             userCSS: loadUserCSS(frontmatter: frontmatter, mdDirectory: url.deletingLastPathComponent())
         )
 
-        // WKWebView runs inline scripts only for content loaded from a real origin,
-        // so write the assembled page to a temp file and load it via file URL.
-        let tempHTML = FileManager.default.temporaryDirectory
-            .appendingPathComponent("qlstyledown-preview.html")
-        try html.write(to: tempHTML, atomically: true, encoding: .utf8)
-
-        webView.loadFileURL(tempHTML, allowingReadAccessTo: tempHTML.deletingLastPathComponent())
+        // Everything is inlined, so no file is needed. A shared temp file could show
+        // another document when two previews load at once.
+        webView.loadHTMLString(html, baseURL: nil)
     }
 
     // MARK: - HTML assembly
