@@ -5,18 +5,44 @@
 
 import Cocoa
 import Quartz
+import WebKit
 import UniformTypeIdentifiers
+import os
 
-class PreviewViewController: NSViewController, QLPreviewingController {
+/// View-based Quick Look preview controller.
+///
+/// The Markdown→HTML rendering pipeline (markdown-it, KaTeX, Mermaid, …) runs as
+/// JavaScript inside the page, so the preview must own a `WKWebView` that executes
+/// scripts. A data-based `QLPreviewReply` is rendered by a system web view that does
+/// not run the extension's JavaScript, which left the preview blank and made Quick
+/// Look fall back to the raw plain-text view.
+final class PreviewViewController: NSViewController, QLPreviewingController {
 
-    override var nibName: NSNib.Name? {
-        return NSNib.Name("PreviewViewController")
+    private static let logger = Logger(
+        subsystem: "com.ohresearch.qlstyledown",
+        category: "preview"
+    )
+
+    private var webView: WKWebView!
+
+    override func loadView() {
+        let configuration = WKWebViewConfiguration()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        let webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 800, height: 1000),
+            configuration: configuration
+        )
+        webView.autoresizingMask = [.width, .height]
+        webView.navigationDelegate = self
+        self.webView = webView
+        self.view = webView
+        self.preferredContentSize = NSSize(width: 800, height: 1000)
     }
 
-    // MARK: - Preview (data-based)
+    // MARK: - Preview (view-based)
 
-    func providePreview(for request: QLFilePreviewRequest) async throws -> QLPreviewReply {
-        let url = request.fileURL
+    func preparePreviewOfFile(at url: URL) async throws {
         let rawMarkdown = try readMarkdownFile(at: url)
         let (frontmatter, markdown) = parseFrontmatter(rawMarkdown)
 
@@ -25,24 +51,22 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         }
 
         let bundle = Bundle(for: type(of: self))
-        let mdParentDir = url.deletingLastPathComponent()
-
         let html = try assembleHTML(
             bundle: bundle,
             base64: data.base64EncodedString(),
-            userCSS: loadUserCSS(frontmatter: frontmatter, mdDirectory: mdParentDir)
+            userCSS: loadUserCSS(frontmatter: frontmatter, mdDirectory: url.deletingLastPathComponent())
         )
 
-        let reply = QLPreviewReply(
-            dataOfContentType: .html,
-            contentSize: CGSize(width: 800, height: 1000)
-        ) { reply in
-            return html.data(using: .utf8)!
-        }
-        return reply
+        // WKWebView runs inline scripts only for content loaded from a real origin,
+        // so write the assembled page to a temp file and load it via file URL.
+        let tempHTML = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qlstyledown-preview.html")
+        try html.write(to: tempHTML, atomically: true, encoding: .utf8)
+
+        webView.loadFileURL(tempHTML, allowingReadAccessTo: tempHTML.deletingLastPathComponent())
     }
 
-    // MARK: - HTML 조립
+    // MARK: - HTML assembly
 
     private func assembleHTML(bundle: Bundle, base64: String, userCSS: String) throws -> String {
         guard let template = loadResource(bundle: bundle, name: "template", ext: "html") else {
@@ -78,7 +102,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         return html
     }
 
-    // MARK: - 번들 리소스
+    // MARK: - Bundle resources
 
     private func loadResource(bundle: Bundle, name: String, ext: String) -> String? {
         guard let url = bundle.url(forResource: name, withExtension: ext) else { return nil }
@@ -91,7 +115,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         return light + "\n@media (prefers-color-scheme: dark) {\n" + dark + "\n}\n"
     }
 
-    // MARK: - 인젝션 방지
+    // MARK: - Injection guard
 
     private enum EscapeType { case style, script, none }
 
@@ -103,7 +127,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         }
     }
 
-    // MARK: - Frontmatter 파싱
+    // MARK: - Frontmatter parsing
 
     private func parseFrontmatter(_ text: String) -> (css: String?, body: String) {
         let lines = text.components(separatedBy: .newlines)
@@ -136,7 +160,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         return (cssValue, body)
     }
 
-    // MARK: - CSS 우선순위 탐색
+    // MARK: - CSS resolution (priority order)
 
     private func loadUserCSS(frontmatter: String?, mdDirectory: URL) -> String {
         if let cssFilename = frontmatter {
@@ -153,7 +177,7 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         return ""
     }
 
-    // MARK: - Markdown 파일 읽기 (인코딩 fallback)
+    // MARK: - Markdown file reading (encoding fallback)
 
     private func readMarkdownFile(at url: URL) throws -> String {
         let rawData = try Data(contentsOf: url)
@@ -173,6 +197,19 @@ class PreviewViewController: NSViewController, QLPreviewingController {
         if let text = String(data: rawData, encoding: String.Encoding(rawValue: cfEncoding)) { return text }
 
         throw PreviewError.unsupportedEncoding
+    }
+}
+
+// MARK: - WKNavigationDelegate (load diagnostics)
+
+extension PreviewViewController: WKNavigationDelegate {
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Self.logger.error("preview navigation failed: \(error.localizedDescription, privacy: .public)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Self.logger.error("preview provisional navigation failed: \(error.localizedDescription, privacy: .public)")
     }
 }
 
